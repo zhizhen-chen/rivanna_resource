@@ -4,7 +4,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Rivanna Monitor</title>
+<title>Slurm Monitor</title>
 
 <script>
     // Applied before first paint so the page never flashes the wrong theme.
@@ -28,8 +28,13 @@
         --border: #e4e4de;
         --border-strong: #d2d2ca;
         --accent: #2f6feb;
+        --accent-soft: #e8efff;
         --bar-track: #e6e6e1;
         --bar-fill: #63bda3;
+        --ok: #1d7f46;
+        --ok-bg: #e9f6ee;
+        --bad: #c0392b;
+        --bad-bg: #fcecea;
         --warn: #9a6300;
         --warn-border: #dcb872;
         --warn-bg: #fdf6e8;
@@ -45,8 +50,13 @@
         --border: #343432;
         --border-strong: #454543;
         --accent: #6ea8ff;
+        --accent-soft: #1f2a3d;
         --bar-track: #3a3a38;
         --bar-fill: #4a90e2;
+        --ok: #5cc98a;
+        --ok-bg: #1b2b21;
+        --bad: #ff8a80;
+        --bad-bg: #331e1c;
         --warn: #e0a83a;
         --warn-border: #6f5420;
         --warn-bg: #2b2517;
@@ -54,6 +64,7 @@
     }
 
     * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
 
     body {
         margin: 0;
@@ -64,6 +75,9 @@
     }
 
     a { color: var(--accent); }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; }
+    .muted { color: var(--fg-muted); }
+    .num { font-variant-numeric: tabular-nums; }
 
     /* ---------------------------------------------------------------- header */
 
@@ -73,13 +87,14 @@
         z-index: 20;
         display: flex;
         flex-wrap: wrap;
-        gap: 12px;
+        gap: 6px 20px;
         align-items: center;
-        justify-content: space-between;
-        padding: 10px 20px;
+        padding: 0 20px;
         background: var(--surface);
         border-bottom: 1px solid var(--border);
     }
+
+    .brand { padding: 10px 0; white-space: nowrap; }
 
     .topbar h1 {
         display: inline;
@@ -99,10 +114,42 @@
         font-size: 12px;
     }
 
+    .tabs { display: flex; gap: 4px; align-self: stretch; }
+
+    .tab {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 0 12px;
+        color: var(--fg-muted);
+        font-weight: 600;
+        text-decoration: none;
+        border-bottom: 2px solid transparent;
+        margin-bottom: -1px;
+    }
+
+    .tab:hover { color: var(--fg); }
+    .tab[aria-current="page"] { color: var(--fg); border-bottom-color: var(--accent); }
+
+    .tab-count {
+        min-width: 18px;
+        padding: 0 6px;
+        border-radius: 999px;
+        background: var(--accent-soft);
+        color: var(--accent);
+        font-size: 11.5px;
+        line-height: 18px;
+        text-align: center;
+    }
+
+    .tab-count:empty { display: none; }
+
     .topbar-actions {
         display: flex;
         align-items: center;
         gap: 10px;
+        margin-left: auto;
+        padding: 8px 0;
     }
 
     .clock {
@@ -112,18 +159,16 @@
         white-space: nowrap;
     }
 
-    #updateStatus {
-        color: var(--fg-muted);
-        font-size: 12px;
-    }
+    #updateStatus { color: var(--fg-muted); font-size: 12px; }
+    #updateStatus.error { color: var(--bad); }
 
-    #updateStatus.error { color: #c0392b; }
-    :root[data-theme="dark"] #updateStatus.error { color: #ff8a80; }
-
-    button {
+    button, select, input {
         font: inherit;
         font-size: 13px;
         color: var(--fg);
+    }
+
+    button {
         background: var(--surface-2);
         border: 1px solid var(--border-strong);
         border-radius: 6px;
@@ -135,14 +180,29 @@
     button:hover:not(:disabled) { border-color: var(--accent); }
     button:disabled { opacity: .55; cursor: progress; }
 
-    #updateButton {
+    button.primary, #updateButton {
         color: #fff;
         background: var(--accent);
         border-color: transparent;
         font-weight: 600;
     }
 
+    :root[data-theme="dark"] button.primary,
+    :root[data-theme="dark"] #updateButton { color: #10151f; }
+
     #themeButton { padding: 5px 9px; }
+
+    input[type=text], input[type=search], input[type=number] {
+        background: var(--surface);
+        border: 1px solid var(--border-strong);
+        border-radius: 6px;
+        padding: 4px 8px;
+    }
+
+    input:focus-visible, button:focus-visible, a:focus-visible, select:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 1px;
+    }
 
     /* ----------------------------------------------------------------- cards */
 
@@ -164,7 +224,8 @@
     }
 
     .card > h2,
-    .card > summary {
+    .card > summary,
+    .card-head {
         margin: 0;
         padding: 12px 16px;
         font-size: 14px;
@@ -173,6 +234,15 @@
         border-bottom: 1px solid var(--border);
         background: var(--surface-2);
     }
+
+    .card-head {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px 16px;
+    }
+
+    .card-head h2 { margin: 0; font-size: 14px; }
 
     .card > summary {
         cursor: pointer;
@@ -195,11 +265,29 @@
     .card:not([open]) > summary { border-bottom-color: transparent; }
 
     .section-body { padding: 12px 16px; }
+    .table-wrap { overflow-x: auto; }
 
     .skeleton {
         color: var(--fg-muted);
         font-size: 13px;
         padding: 4px 0;
+    }
+
+    .notice {
+        padding: 10px 14px;
+        border: 1px solid var(--warn-border);
+        border-radius: 8px;
+        background: var(--warn-bg);
+        color: var(--warn);
+        font-size: 13px;
+    }
+
+    .error-text { color: var(--bad); }
+
+    .note {
+        color: var(--fg-muted);
+        font-size: 12px;
+        margin: 10px 0 0;
     }
 
     /* ------------------------------------------------------- resource tables */
@@ -218,6 +306,7 @@
 
     .gpu-type-head {
         display: flex;
+        flex-wrap: wrap;
         align-items: center;
         gap: 10px;
         padding: 6px 8px;
@@ -233,6 +322,8 @@
         text-underline-offset: 3px;
         cursor: pointer;
     }
+
+    .eta-slot { margin-left: auto; }
 
     table {
         width: 100%;
@@ -252,6 +343,7 @@
         font-size: 12px;
         text-transform: uppercase;
         letter-spacing: .04em;
+        white-space: nowrap;
     }
 
     tr:last-child td { border-bottom: none; }
@@ -331,6 +423,7 @@
         color: var(--fg);
         text-shadow: 0 0 3px var(--surface), 0 0 3px var(--surface);
         pointer-events: none;
+        white-space: nowrap;
     }
 
     progress {
@@ -348,6 +441,254 @@
     progress::-webkit-progress-bar { background: var(--bar-track); border-radius: 4px; }
     progress::-webkit-progress-value { background: var(--bar-fill); border-radius: 4px; }
     progress::-moz-progress-bar { background: var(--bar-fill); border-radius: 4px; }
+
+    /* ------------------------------------------------------------ ETA chips */
+
+    .eta-form {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px 8px;
+        margin-left: auto;
+        font-size: 12.5px;
+        font-weight: 500;
+        color: var(--fg-muted);
+    }
+
+    .eta-form input { width: 64px; padding: 3px 6px; }
+    .eta-form input[name=time] { width: 104px; }
+    .eta-form button { padding: 3px 10px; font-size: 12.5px; }
+
+    .eta-summary {
+        padding: 10px 16px;
+        border-bottom: 1px solid var(--border);
+        font-size: 13px;
+    }
+
+    .eta-summary:empty { display: none; }
+
+    .eta {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        padding: 1px 9px;
+        border-radius: 999px;
+        border: 1px solid var(--border-strong);
+        font-size: 12px;
+        font-weight: 600;
+        white-space: nowrap;
+        cursor: help;
+    }
+
+    .eta b { font-weight: 700; }
+    .eta.now { color: var(--ok); border-color: currentColor; background: var(--ok-bg); }
+    .eta.soon { color: var(--accent); border-color: currentColor; }
+    .eta.wait { color: var(--warn); border-color: var(--warn-border); background: var(--warn-bg); }
+    .eta.long, .eta.none { color: var(--fg-muted); }
+
+    /* ------------------------------------------------------------- fairshare */
+
+    .fs-account + .fs-account { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--border); }
+
+    .fs-title {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px 14px;
+        margin-bottom: 12px;
+    }
+
+    .fs-title .mono { font-size: 13px; font-weight: 700; }
+
+    .stats {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+        gap: 10px;
+    }
+
+    .stat {
+        padding: 10px 12px;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        background: var(--surface-2);
+    }
+
+    .stat .k { color: var(--fg-muted); font-size: 12px; font-weight: 600; }
+    .stat .v { font-size: 20px; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.3; }
+    .stat .s { color: var(--fg-muted); font-size: 12px; }
+
+    .formula {
+        margin-top: 14px;
+        padding: 10px 12px;
+        border-left: 3px solid var(--accent);
+        background: var(--surface-2);
+        font-size: 13px;
+    }
+
+    .formula p { margin: 4px 0; }
+
+    .sub-h {
+        margin: 18px 0 6px;
+        font-size: 12px;
+        font-weight: 700;
+        color: var(--fg-muted);
+        text-transform: uppercase;
+        letter-spacing: .04em;
+    }
+
+    /* ------------------------------------------------------------------ jobs */
+
+    .jobs-toolbar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 10px 14px;
+    }
+
+    .seg {
+        display: inline-flex;
+        border: 1px solid var(--border-strong);
+        border-radius: 6px;
+        overflow: hidden;
+    }
+
+    .seg button {
+        border: 0;
+        border-radius: 0;
+        padding: 4px 11px;
+        background: var(--surface);
+        color: var(--fg-muted);
+    }
+
+    .seg button + button { border-left: 1px solid var(--border-strong); }
+    .seg button[aria-pressed="true"] { background: var(--accent); color: #fff; font-weight: 600; }
+    :root[data-theme="dark"] .seg button[aria-pressed="true"] { color: #10151f; }
+
+    #jobFilter { width: 260px; max-width: 100%; }
+    #jobsMeta { margin-left: auto; font-size: 12px; }
+
+    .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+
+    .chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 3px 10px;
+        border: 1px solid var(--border-strong);
+        border-radius: 999px;
+        background: var(--surface);
+        font-size: 12.5px;
+    }
+
+    .chip[aria-pressed="true"] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+    .chip .n { color: var(--fg-muted); font-variant-numeric: tabular-nums; }
+
+    .badge {
+        display: inline-block;
+        padding: 0 7px;
+        border-radius: 999px;
+        border: 1px solid currentColor;
+        font-size: 11px;
+        font-weight: 700;
+        letter-spacing: .02em;
+        line-height: 17px;
+        white-space: nowrap;
+        color: var(--fg-muted);
+    }
+
+    .st-RUNNING, .st-COMPLETING, .st-CONFIGURING { color: var(--accent); }
+    .st-PENDING, .st-REQUEUED, .st-SUSPENDED, .st-REQUEUE_HOLD { color: var(--warn); }
+    .st-COMPLETED { color: var(--ok); }
+    .st-FAILED, .st-OUT_OF_MEMORY, .st-NODE_FAIL, .st-BOOT_FAIL, .st-TIMEOUT, .st-DEADLINE { color: var(--bad); }
+    .st-CANCELLED, .st-PREEMPTED, .st-REVOKED { color: var(--fg-muted); }
+
+    .count { color: var(--fg-muted); font-weight: 600; margin-left: 4px; }
+
+    table.jobs td { white-space: nowrap; font-size: 13px; }
+    table.jobs td.name { max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
+    table.jobs tbody tr.job { cursor: pointer; }
+    table.jobs tr.open > td { background: var(--accent-soft); }
+    table.jobs .jid { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; }
+    table.jobs .jid-raw {
+        margin-left: 6px;
+        padding: 0 5px;
+        border: 1px solid var(--border-strong);
+        border-radius: 4px;
+        color: var(--fg-muted);
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 11.5px;
+    }
+    table.jobs .caret { display: inline-block; width: 12px; color: var(--fg-muted); font-size: 10px; transition: transform .15s; }
+    table.jobs tr.open .caret, table.jobs tr.array.expanded .caret { transform: rotate(90deg); }
+    table.jobs tr.array td { background: var(--surface-2); }
+    table.jobs tr.array .tally { display: inline-flex; gap: 4px; margin-right: 8px; }
+    table.jobs tr.child td:first-child { padding-left: 26px; }
+    table.jobs tr.detail > td { padding: 0; background: var(--surface-2); white-space: normal; }
+    table.jobs .res { color: var(--fg-muted); }
+    table.jobs .res b { color: var(--fg); font-weight: 600; }
+    .exit-bad { color: var(--bad); font-weight: 700; }
+
+    .job-detail { padding: 12px 16px 16px; cursor: auto; }
+
+    .kv {
+        display: grid;
+        grid-template-columns: max-content 1fr;
+        gap: 3px 16px;
+        margin: 0;
+        font-size: 13px;
+    }
+
+    .kv dt { color: var(--fg-muted); font-weight: 600; }
+    .kv dd { margin: 0; overflow-wrap: anywhere; }
+
+    .eff { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
+    .eff .stat { min-width: 220px; }
+    .eff .stat .v { font-size: 17px; }
+
+    table.mini { margin-top: 4px; }
+
+    .gpu-now { margin-top: 10px; }
+    .gpu-now button { padding: 3px 10px; font-size: 12.5px; }
+
+    .log-bar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px 10px;
+    }
+
+    .seg.small button { padding: 2px 10px; font-size: 12px; }
+    .log-bar > button { padding: 2px 10px; font-size: 12px; }
+    .log-follow-label { display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; color: var(--fg-muted); }
+    .log-meta { color: var(--fg-muted); font-size: 12px; overflow-wrap: anywhere; }
+    .log-meta .mono { font-size: 12px; color: var(--fg); }
+    .log-note { color: var(--fg-muted); font-size: 12px; margin-top: 4px; }
+    .log-note:empty { display: none; }
+    .log-note.guessed { color: var(--warn); }
+
+    pre.log {
+        margin: 8px 0 0;
+        padding: 10px 12px;
+        max-height: 460px;
+        overflow: auto;
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 12px;
+        line-height: 1.45;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+    }
+
+    pre.log.dim { color: var(--fg-muted); }
+    .log-more { margin-top: 6px; padding: 2px 10px; font-size: 12px; }
+    .log-warn { margin-top: 8px; }
+    .log-warn button { padding: 2px 10px; font-size: 12px; margin-left: 4px; }
+    table.mini th, table.mini td { padding: 4px 8px; font-size: 12.5px; }
+
+    .empty { padding: 14px 16px; color: var(--fg-muted); font-size: 13px; }
+    #jobsBody { display: flex; flex-direction: column; gap: 16px; }
 
     /* -------------------------------------------------------- terminal panes */
 
@@ -442,9 +783,19 @@
     footer p { margin: 4px 0; }
 
     @media (max-width: 640px) {
-        .topbar { padding: 10px 14px; }
-        main { padding: 14px 14px 40px; }
+        .topbar { padding: 0 16px; }
+        .tabs { order: 3; width: 100%; }
+        .tab { padding: 8px 12px; }
+        .topbar-actions { padding: 4px 0; }
+        .clock { display: none; }
+        main { padding: 14px 16px 40px; }
+        footer { padding: 0 16px 40px; }
         .c-users { max-width: 140px; }
+        .eta-form { margin-left: 0; }
+        .eta-slot { margin-left: 0; }
+        #jobsMeta { margin-left: 0; }
+        .kv { grid-template-columns: 1fr; }
+        .kv dd { margin-bottom: 4px; }
     }
 </style>
 </head>
@@ -452,21 +803,42 @@
 <body>
 
 <header class="topbar">
-    <div>
-        <h1>Rivanna Monitor</h1><span class="host">{{ hostname }}</span>
+    <div class="brand">
+        <h1>Slurm Monitor</h1><span class="host">{{ hostname }}</span>
     </div>
+    <nav class="tabs" aria-label="Sections">
+        <a class="tab" href="#cluster" data-tab="cluster">Cluster</a>
+        <a class="tab" href="#jobs" data-tab="jobs">Jobs <span class="tab-count" id="jobsTabCount" title="running + pending jobs, one per array task"></span></a>
+    </nav>
     <div class="topbar-actions">
         <span id="updateStatus"></span>
         <span class="clock" id="clock"></span>
-        <button id="updateButton" onclick="updateAll()">Refresh</button>
+        <button id="updateButton" onclick="refreshView()">Refresh</button>
         <button id="themeButton" onclick="toggleTheme()" title="Toggle dark mode">&#9680;</button>
     </div>
 </header>
 
-<main>
+<!-- ================================================================ Cluster -->
+<main id="view-cluster" data-view="cluster">
     <section class="card">
-        <h2>GPU Resources</h2>
+        <div class="card-head">
+            <h2>GPU Resources</h2>
+            <form class="eta-form" id="etaForm" title="Ask the scheduler (sbatch --test-only, nothing is submitted) when a job of this shape would start on each GPU type">
+                <span>Start estimate for</span>
+                <input type="number" name="gpus" min="1" max="64" value="1" aria-label="GPUs per node"><span>GPU</span>
+                <input type="text" name="time" placeholder="1-00:00:00" aria-label="wall time" spellcheck="false">
+                <input type="number" name="cpus" min="1" placeholder="CPUs" aria-label="CPUs (default: the node's share)">
+                <input type="number" name="mem" min="1" placeholder="GB" aria-label="memory in GB (default: Slurm's)">
+                <button type="submit">Estimate</button>
+            </form>
+        </div>
+        <div class="eta-summary" id="etaSummary"></div>
         <div class="section-body" id="resource"><div class="skeleton">loading&hellip;</div></div>
+    </section>
+
+    <section class="card">
+        <h2>Fairshare &amp; Priority</h2>
+        <div class="section-body" id="fairshare"><div class="skeleton">loading&hellip;</div></div>
     </section>
 
     <details class="card" open>
@@ -483,6 +855,24 @@
         <summary>GPU Leaderboard</summary>
         <pre class="terminal" id="leaderboard">loading&hellip;</pre>
     </details>
+</main>
+
+<!-- =================================================================== Jobs -->
+<main id="view-jobs" data-view="jobs" hidden>
+    <div class="jobs-toolbar">
+        <span class="muted">Ended within</span>
+        <div class="seg" role="group" aria-label="Show jobs that ended within" id="daysSeg">
+            <button type="button" data-days="1">1 day</button>
+            <button type="button" data-days="3">3 days</button>
+            <button type="button" data-days="7">7 days</button>
+            <button type="button" data-days="30">30 days</button>
+        </div>
+        <input type="search" id="jobFilter" placeholder="Filter: id, name, partition, node…" aria-label="Filter jobs">
+        <span class="muted" id="jobsMeta"></span>
+    </div>
+    <div class="chips" id="jobChips"></div>
+    <div class="notice" id="jobsWarning" hidden></div>
+    <div id="jobsBody"><div class="skeleton">loading&hellip;</div></div>
 </main>
 
 <footer>
@@ -507,51 +897,113 @@
 </div>
 
 <script>
-    // Each panel is an independent endpoint, so they are fetched concurrently:
-    // one slow section no longer holds up the rest of the page.
-    var PANELS = [
-        { url: "time_feed",   target: "clock" },
-        { url: "resource",    target: "resource" },
-        { url: "disk_quota",  target: "disk_quota" },
-        { url: "allocations", target: "allocations" },
-        { url: "leaderboard", target: "leaderboard" }
-    ];
+    // ------------------------------------------------------------- helpers
 
-    var updateButton = document.getElementById("updateButton");
-    var updateStatus = document.getElementById("updateStatus");
-    var inFlight = false;
+    function esc(value) {
+        return String(value == null ? "" : value).replace(/[&<>"']/g, function (c) {
+            return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+        });
+    }
+
+    function store(key, value) {
+        try {
+            if (value === undefined) return localStorage.getItem(key);
+            localStorage.setItem(key, value);
+        } catch (e) { }
+        return null;
+    }
+
+    async function getJSON(url) {
+        var response = await fetch(url, { cache: "no-store" });
+        var data;
+        try { data = await response.json(); } catch (e) { data = null; }
+        if (!response.ok || !data) {
+            throw new Error((data && data.error) || (url + " -> HTTP " + response.status));
+        }
+        return data;
+    }
+
+    function fmtDur(seconds) {
+        if (seconds == null) return "–";
+        seconds = Math.max(0, Math.round(seconds));
+        var d = Math.floor(seconds / 86400), h = Math.floor(seconds % 86400 / 3600),
+            m = Math.floor(seconds % 3600 / 60);
+        if (d) return d + "d " + h + "h";
+        if (h) return h + "h " + m + "m";
+        if (m) return m + "m";
+        return seconds + "s";
+    }
+
+    function fmtWait(minutes) {
+        if (minutes == null) return "?";
+        if (minutes < 60) return minutes + "m";
+        if (minutes < 48 * 60) return (minutes / 60).toFixed(1) + "h";
+        return (minutes / 1440).toFixed(1) + "d";
+    }
+
+    // Slurm stamps are the cluster's local time; show them as given (short form).
+    function shortStamp(stamp) {
+        if (!stamp) return "–";
+        return stamp.slice(5, 16).replace("T", " ");
+    }
+
+    function num(n) { return n == null ? "–" : Number(n).toLocaleString("en-US"); }
+
+    // ------------------------------------------------------------ the tabs
+
+    var VIEWS = ["cluster", "jobs"];
+    var currentView = null;
+    var lastLoaded = {};
+
+    function viewFromHash() {
+        var name = location.hash.replace(/^#/, "");
+        return VIEWS.indexOf(name) >= 0 ? name : "cluster";
+    }
+
+    function showView(name) {
+        currentView = name;
+        VIEWS.forEach(function (v) {
+            document.getElementById("view-" + v).hidden = v !== name;
+        });
+        document.querySelectorAll(".tab").forEach(function (a) {
+            if (a.dataset.tab === name) a.setAttribute("aria-current", "page");
+            else a.removeAttribute("aria-current");
+        });
+        document.title = (name === "jobs" ? "Jobs" : "Cluster") + " · Slurm Monitor";
+        // Reload what is stale; a tab seen moments ago is shown as it was.
+        if (!lastLoaded[name] || Date.now() - lastLoaded[name] > 30000) refreshView();
+    }
+
+    window.addEventListener("hashchange", function () { showView(viewFromHash()); });
 
     function toggleTheme() {
         var root = document.documentElement;
         var dark = root.dataset.theme !== "dark";
         root.dataset.theme = dark ? "dark" : "light";
-        try { localStorage.setItem("colorScheme", String(dark)); } catch (e) { }
+        store("colorScheme", String(dark));
     }
 
-    async function loadPanel(panel) {
-        var response = await fetch(panel.url, { cache: "no-store" });
-        if (!response.ok) {
-            throw new Error(panel.url + " -> HTTP " + response.status);
-        }
-        var text = await response.text();
-        var el = document.getElementById(panel.target);
-        el.innerHTML = text;
-        // An empty reply means the cluster lacks what the panel needs (e.g. no
-        // hdquota for Disk Quota): hide the panel instead of showing it empty.
-        var card = el.closest(".card");
-        if (card) card.hidden = !text.trim();
-    }
+    // ------------------------------------------------------------- refresh
 
-    async function updateAll() {
-        if (inFlight) return;
+    var updateButton = document.getElementById("updateButton");
+    var updateStatus = document.getElementById("updateStatus");
+    var inFlight = false;
+
+    var refreshQueued = false;
+
+    async function refreshView() {
+        if (inFlight) { refreshQueued = true; return; }
         inFlight = true;
+        var view = currentView;
         updateButton.disabled = true;
         updateStatus.className = "";
         updateStatus.textContent = "refreshing…";
 
         var started = Date.now();
-        var results = await Promise.allSettled(PANELS.map(loadPanel));
+        var tasks = [loadClock()].concat(view === "jobs" ? [loadJobs()] : clusterTasks());
+        var results = await Promise.allSettled(tasks);
         var failures = results.filter(function (r) { return r.status === "rejected"; });
+        lastLoaded[view] = Date.now();
 
         if (failures.length) {
             updateStatus.className = "error";
@@ -566,10 +1018,783 @@
                 }
             }, 3000);
         }
-
         updateButton.disabled = false;
         inFlight = false;
+        // A tab switch or a new period chosen during the refresh.
+        if (refreshQueued) { refreshQueued = false; refreshView(); }
     }
+
+    async function loadClock() {
+        var r = await fetch("time_feed", { cache: "no-store" });
+        document.getElementById("clock").textContent = await r.text();
+    }
+
+    // ====================================================== Cluster: panels
+
+    // HTML fragments rendered by the server; an empty reply hides the panel
+    // (e.g. no hdquota on this cluster: no Disk Quota card).
+    var HTML_PANELS = [
+        { url: "resource",    target: "resource" },
+        { url: "disk_quota",  target: "disk_quota" },
+        { url: "allocations", target: "allocations" },
+        { url: "leaderboard", target: "leaderboard" }
+    ];
+
+    function clusterTasks() {
+        var tasks = HTML_PANELS.map(loadPanel);
+        tasks.push(loadEta(), loadFairshare());
+        // Jobs feed the tab's counter; failures there are not the Cluster tab's.
+        if (!jobsData) loadJobs().catch(function () { });
+        return tasks;
+    }
+
+    async function loadPanel(panel) {
+        var response = await fetch(panel.url, { cache: "no-store" });
+        if (!response.ok) throw new Error(panel.url + " -> HTTP " + response.status);
+        var text = await response.text();
+        var el = document.getElementById(panel.target);
+        el.innerHTML = text;
+        var card = el.closest(".card");
+        if (card) card.hidden = !text.trim();
+        if (panel.target === "resource") applyEta();
+    }
+
+    // ---------------------------------------------------------------- ETA
+
+    var etaData = null, etaError = null;
+    var etaForm = document.getElementById("etaForm");
+
+    function etaQuery() {
+        var params = new URLSearchParams();
+        ["gpus", "time", "cpus", "mem"].forEach(function (k) {
+            var v = etaForm.elements[k].value.trim();
+            if (v) params.set(k, v);
+        });
+        return params.toString();
+    }
+
+    async function loadEta() {
+        var summary = document.getElementById("etaSummary");
+        summary.innerHTML = '<span class="muted">asking the scheduler for start estimates…</span>';
+        try {
+            etaData = await getJSON("api/eta?" + etaQuery());
+            etaError = null;
+        } catch (e) {
+            etaData = null;
+            etaError = e.message;
+        }
+        applyEta();
+        if (etaError) throw new Error("eta: " + etaError);
+    }
+
+    function etaClass(r) {
+        if (r.error || r.wait_minutes == null) return "none";
+        if (r.wait_minutes <= 5) return "now";
+        if (r.wait_minutes <= 60) return "soon";
+        if (r.wait_minutes <= 12 * 60) return "wait";
+        return "long";
+    }
+
+    function etaChip(r) {
+        if (r.error) {
+            return '<span class="eta none" title="' + esc(r.error) + '">no fit</span>';
+        }
+        var text = r.wait_minutes <= 5 ? "starts now" : "starts in <b>" + fmtWait(r.wait_minutes) + "</b>";
+        var title = "Expected start " + r.start + " on " + r.nodes + " (partition " + r.partition +
+            ", " + r.cpus + " CPUs). Assumes running jobs use their full time limit.";
+        return '<span class="eta ' + etaClass(r) + '" title="' + esc(title) + '">' + text + "</span>";
+    }
+
+    // Each GPU type carries its own estimate; the line above the table is only
+    // used while loading and for errors.
+    function applyEta() {
+        var summary = document.getElementById("etaSummary");
+        summary.innerHTML = etaError
+            ? '<span class="error-text">Start estimates unavailable: ' + esc(etaError) + "</span>"
+            : (etaData ? "" : summary.innerHTML);
+        var byType = {};
+        ((etaData && etaData.results) || []).forEach(function (r) { byType[r.gpu_type] = r; });
+        document.querySelectorAll("#resource .gpu-type").forEach(function (block) {
+            var slot = block.querySelector(".eta-slot");
+            var r = byType[block.dataset.gpuType];
+            if (slot) slot.innerHTML = r ? etaChip(r) : "";
+        });
+    }
+
+    etaForm.addEventListener("submit", function (e) {
+        e.preventDefault();
+        loadEta().catch(function (err) { console.error(err); });
+    });
+
+    // ----------------------------------------------------------- fairshare
+
+    async function loadFairshare() {
+        var el = document.getElementById("fairshare");
+        var data;
+        try {
+            data = await getJSON("api/fairshare");
+        } catch (e) {
+            el.innerHTML = '<p class="error-text">Fairshare unavailable: ' + esc(e.message) + "</p>";
+            throw e;
+        }
+        el.innerHTML = renderFairshare(data);
+    }
+
+    function renderFairshare(d) {
+        var cfg = d.config, w = cfg.weights;
+        if (!d.accounts.length) return '<p class="muted">sshare lists no association for ' + esc(d.user) + ".</p>";
+        var html = d.accounts.map(function (a) {
+            var fs = a.fairshare, rank = a.rank;
+            var stats = [];
+            if (rank) {
+                stats.push(stat("Rank among active users", "#" + (rank.active_above + 1) +
+                    ' <span class="muted" style="font-size:14px">/ ' + num(rank.active_users) + "</span>",
+                    "users with recorded usage, by fairshare (#1 = highest priority)"));
+                stats.push(stat("Users ranked above you", num(rank.above),
+                    "of " + num(rank.users) + " users on the cluster"));
+            }
+            if (cfg.multifactor && w.FairShare && fs != null) {
+                stats.push(stat("Fairshare priority", num(Math.round(fs * w.FairShare)),
+                    "of up to " + num(w.FairShare) + " (weight × factor)"));
+            }
+            stats.push(stat("Effective usage", a.effective_usage == null ? "–" : a.effective_usage.toFixed(3),
+                "your share of the account's decayed usage; raw " + num(a.raw_usage)));
+            return '<div class="fs-account"><div class="fs-title">' +
+                '<span class="mono">' + esc(a.account) + "</span>" +
+                '<span class="c-label">fairshare factor</span>' +
+                (fs == null ? "–" : '<div class="progress" data-text="' + fs.toFixed(4) + '">' +
+                    '<progress class="long" max="1" value="' + fs + '"></progress></div>') +
+                '<span class="muted" style="font-size:12px">0 = heaviest recent use · 1 = none</span></div>' +
+                '<div class="stats">' + stats.join("") + "</div></div>";
+        }).join("");
+
+        if (cfg.multifactor) {
+            var terms = Object.keys(w).sort(function (a, b) { return w[b] - w[a]; })
+                .map(function (k) { return num(w[k]) + " × " + esc(k); });
+            Object.keys(cfg.tres_weights).forEach(function (k) {
+                terms.push(esc(cfg.tres_weights[k]) + " × TRES " + esc(k));
+            });
+            html += '<div class="formula"><p><b>Job priority</b> = ' + (terms.join(" + ") || "0") +
+                ' <span class="muted">(every factor lies between 0 and 1)</span></p>';
+            var notes = [];
+            if (w.Age && cfg.max_age) notes.push("The age factor grows while a job waits and reaches 1 after " + esc(cfg.max_age) + ".");
+            if (cfg.decay_half_life) notes.push("Past usage counts half after " + esc(cfg.decay_half_life) + ", so a burst of jobs lowers your fairshare for about that long.");
+            if (cfg.algorithm === "fair tree") notes.push("Fair Tree: the fairshare factor is your rank among all users by usage relative to shares.");
+            if (notes.length) html += '<p class="muted">' + notes.join(" ") + "</p>";
+            html += "</div>";
+        } else {
+            html += '<p class="note">PriorityType is ' + esc(cfg.type) + ": fairshare does not decide job order here.</p>";
+        }
+
+        if (d.pending.length) {
+            var cols = [["priority", "Priority"], ["fairshare", "Fairshare"], ["age", "Age"],
+                ["qos", "QOS"], ["partition_factor", "Partition"], ["job_size", "Job size"], ["nice", "Nice"]]
+                .filter(function (c) {
+                    return c[0] === "priority" || d.pending.some(function (p) { return p[c[0]]; });
+                });
+            html += '<div class="sub-h">Your pending jobs</div><div class="table-wrap"><table class="mini"><thead><tr><th>Job</th><th>Partition</th>' +
+                cols.map(function (c) { return '<th class="num">' + c[1] + "</th>"; }).join("") + "</tr></thead><tbody>" +
+                d.pending.map(function (p) {
+                    return '<tr><td class="mono">' + esc(p.job) + "</td><td>" + esc(p.partition) + "</td>" +
+                        cols.map(function (c) { return '<td class="num">' + num(p[c[0]]) + "</td>"; }).join("") + "</tr>";
+                }).join("") + "</tbody></table></div>";
+        }
+        return html;
+    }
+
+    function stat(k, v, s) {
+        return '<div class="stat"><div class="k">' + esc(k) + '</div><div class="v">' + v +
+            '</div><div class="s">' + esc(s) + "</div></div>";
+    }
+
+    // ================================================================ Jobs
+
+    var jobsData = null;        // last /api/jobs reply
+    var jobsClockOffset = 0;    // server time - browser time, in seconds
+    var jobDays = Number(store("jobDays")) || 1;
+    var jobState = "";          // state chip filter, "" = all
+    var openDetails = {};       // raw job id -> true
+    var expandedArrays = {};    // section + array id -> true
+    var detailCache = {};       // raw job id -> { at, data }
+
+    // A pending array whose tasks have not started is one record standing for
+    // all of them (7008741_[0-49]); counts go by task, not by record.
+    function nTasks(j) { return j.tasks || 1; }
+    function sumTasks(jobs) { return jobs.reduce(function (n, j) { return n + nTasks(j); }, 0); }
+
+    function serverNow() { return Date.now() / 1000 + jobsClockOffset; }
+
+    function relTime(ts) {
+        if (ts == null) return "";
+        var diff = ts - serverNow();
+        return diff >= 0 ? "in " + fmtDur(diff) : fmtDur(-diff) + " ago";
+    }
+
+    async function loadJobs() {
+        var data;
+        try {
+            data = await getJSON("api/jobs?days=" + jobDays);
+        } catch (e) {
+            if (currentView === "jobs") {
+                document.getElementById("jobsBody").innerHTML =
+                    '<div class="card"><p class="empty error-text">Could not load jobs: ' + esc(e.message) + "</p></div>";
+            }
+            throw e;
+        }
+        jobsData = data;
+        jobsClockOffset = data.now - Date.now() / 1000;
+        var active = sumTasks(data.jobs.filter(function (j) { return j.section !== "ended"; }));
+        document.getElementById("jobsTabCount").textContent = active || "";
+        renderJobs();
+    }
+
+    function stateCounts(jobs) {
+        var counts = {};
+        jobs.forEach(function (j) { counts[j.state] = (counts[j.state] || 0) + nTasks(j); });
+        var order = ["RUNNING", "PENDING", "COMPLETED", "FAILED", "TIMEOUT", "OUT_OF_MEMORY", "CANCELLED"];
+        return Object.keys(counts).sort(function (a, b) {
+            var ia = order.indexOf(a), ib = order.indexOf(b);
+            return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib) || a.localeCompare(b);
+        }).map(function (s) { return [s, counts[s]]; });
+    }
+
+    function matchesFilter(j, q) {
+        if (!q) return true;
+        return [j.id, j.raw_id, j.name, j.partition, j.nodes, j.account, j.gpu_type, j.reason]
+            .some(function (v) { return v && String(v).toLowerCase().indexOf(q) >= 0; });
+    }
+
+    function renderJobs() {
+        if (!jobsData) return;
+        var d = jobsData;
+        var q = document.getElementById("jobFilter").value.trim().toLowerCase();
+        var visible = d.jobs.filter(function (j) { return matchesFilter(j, q); });
+
+        document.querySelectorAll("#daysSeg button").forEach(function (b) {
+            b.setAttribute("aria-pressed", String(Number(b.dataset.days) === jobDays));
+        });
+        var since = new Date(d.since * 1000);
+        document.getElementById("jobsMeta").textContent = "user " + d.user + " · source " + d.source;
+        document.getElementById("jobsMeta").title = "pending and running jobs, plus jobs that ended after " + since.toLocaleString();
+
+        var warn = document.getElementById("jobsWarning");
+        warn.hidden = !d.warning;
+        warn.textContent = d.warning || "";
+
+        var counts = stateCounts(visible);
+        if (jobState && !counts.some(function (c) { return c[0] === jobState; })) jobState = "";
+        document.getElementById("jobChips").innerHTML =
+            chip("", "all", sumTasks(visible)) +
+            counts.map(function (c) { return chip(c[0], '<span class="badge st-' + esc(c[0]) + '">' + esc(c[0]) + "</span>", c[1]); }).join("");
+
+        var shown = visible.filter(function (j) { return !jobState || j.state === jobState; });
+        var sections = [
+            ["running", "Running", RUNNING_COLS],
+            ["pending", "Pending", PENDING_COLS],
+            ["ended", "Ended in the last " + (jobDays === 1 ? "24 hours" : jobDays + " days"), ENDED_COLS]
+        ];
+        var html = !shown.length ? "" : sections.map(function (s) {
+            var rows = shown.filter(function (j) { return j.section === s[0]; });
+            if (!rows.length && (jobState || s[0] !== "ended")) return "";
+            return '<section class="card"><h2>' + esc(s[1]) + '<span class="count">' + sumTasks(rows) + "</span></h2>" +
+                (rows.length ? '<div class="table-wrap"><table class="jobs"><thead><tr>' +
+                    s[2].map(function (c) { return "<th" + (c.num ? ' class="num"' : "") + ">" + c.h + "</th>"; }).join("") +
+                    "</tr></thead><tbody>" + sectionRows(s[0], rows, s[2]) + "</tbody></table></div>"
+                    : '<p class="empty">Nothing ended in this period.</p>') + "</section>";
+        }).join("");
+        if (!html) {
+            html = '<div class="card"><p class="empty">' + (q || jobState ? "No jobs match this filter."
+                : "No jobs: nothing pending or running, and nothing ended in this period.") + "</p></div>";
+        }
+        document.getElementById("jobsBody").innerHTML = html;
+        Object.keys(openDetails).forEach(function (id) { fillDetail(id, false); });
+    }
+
+    function chip(state, label, n) {
+        return '<button type="button" class="chip" data-state="' + esc(state) + '" aria-pressed="' +
+            (jobState === state) + '">' + label + '<span class="n">' + n + "</span></button>";
+    }
+
+    function resources(j) {
+        var parts = [];
+        if (j.gpus) parts.push("<b>" + j.gpus + " GPU</b>" + (j.gpu_type ? " " + esc(j.gpu_type) : ""));
+        if (j.cpus) parts.push(j.cpus + " CPU");
+        if (j.mem) parts.push(esc(j.mem));
+        return '<span class="res">' + (parts.join(" · ") || "–") + "</span>";
+    }
+
+    function stateBadge(j) {
+        return '<span class="badge st-' + esc(j.state) + '" title="' + esc(j.state_detail) + '">' + esc(j.state) + "</span>";
+    }
+
+    function timeCell(stamp, ts) {
+        if (!stamp) return '<span class="muted">–</span>';
+        return '<span title="' + esc(stamp) + '">' + esc(shortStamp(stamp)) +
+            ' <span class="muted">' + esc(relTime(ts)) + "</span></span>";
+    }
+
+    // Array tasks show their own job id too: srun --jobid / sstat / scancel need it.
+    var JOB_COL = { h: "Job", cell: function (j) {
+        var own = j.array_job_id && j.raw_id !== j.array_job_id
+            ? ' <span class="jid-raw" title="job id of this task (for srun --jobid, sstat, scancel)">' + esc(j.raw_id) + "</span>" : "";
+        var many = nTasks(j) > 1 ? ' <span class="muted">· ' + nTasks(j) + " tasks</span>" : "";
+        return '<span class="caret">&#9654;</span> <span class="jid">' + esc(j.id) + "</span>" + own + many;
+    } };
+    var NAME_COL = { h: "Name", cls: "name", cell: function (j) { return esc(j.name); } };
+    var PART_COL = { h: "Partition", cell: function (j) { return esc(j.partition); } };
+    var RES_COL = { h: "Resources", cell: resources };
+
+    var RUNNING_COLS = [JOB_COL, NAME_COL, PART_COL, RES_COL,
+        { h: "Node", cell: function (j) { return '<span class="mono">' + esc(j.nodes || "–") + "</span>"; } },
+        { h: "Elapsed / limit", cell: function (j) {
+            var text = fmtDur(j.elapsed_s) + " / " + (j.time_limit_s ? fmtDur(j.time_limit_s) : "∞");
+            return '<div class="progress" data-text="' + esc(text) + '"><progress max="' +
+                (j.time_limit_s || 1) + '" value="' + (j.time_limit_s ? j.elapsed_s || 0 : 0) + '"></progress></div>';
+        } },
+        { h: "Started", cell: function (j) { return timeCell(j.start, j.start_ts); } }];
+
+    var PENDING_COLS = [JOB_COL, NAME_COL, PART_COL, RES_COL,
+        { h: "Reason", cell: function (j) { return esc(j.reason || "–"); } },
+        { h: "Priority", num: true, cell: function (j) {
+            return num(j.priority) + (j.ahead != null ? ' <span class="muted" title="pending jobs with a higher priority in the same partition (rough: ignores what they request)">· ' + num(j.ahead) + " ahead</span>" : "");
+        } },
+        { h: "Expected start", cell: function (j) {
+            return j.est_start ? timeCell(j.est_start, j.est_start_ts) +
+                (j.sched_nodes ? ' <span class="muted mono">' + esc(j.sched_nodes) + "</span>" : "")
+                : '<span class="muted">not yet estimated</span>';
+        } },
+        { h: "Waiting", cell: function (j) { return j.submit_ts ? fmtDur(serverNow() - j.submit_ts) : "–"; } }];
+
+    var ENDED_COLS = [JOB_COL, NAME_COL,
+        { h: "State", cell: stateBadge },
+        { h: "Exit", cell: function (j) {
+            var bad = j.exit_code && j.exit_code !== "0:0";
+            return '<span class="mono' + (bad ? " exit-bad" : "") + '">' + esc(j.exit_code || "–") + "</span>";
+        } },
+        PART_COL, RES_COL,
+        { h: "Elapsed", cell: function (j) { return fmtDur(j.elapsed_s); } },
+        { h: "Ended", cell: function (j) { return timeCell(j.end, j.end_ts); } },
+        { h: "Node", cell: function (j) { return '<span class="mono">' + esc(j.nodes || "–") + "</span>"; } }];
+
+    function jobRow(j, cols, extraClass) {
+        var cls = "job" + (extraClass ? " " + extraClass : "") + (openDetails[j.raw_id] ? " open" : "");
+        var html = '<tr class="' + cls + '" data-id="' + esc(j.raw_id) + '">' +
+            cols.map(function (c) { return "<td" + (c.cls ? ' class="' + c.cls + '"' : "") + ">" + c.cell(j) + "</td>"; }).join("") + "</tr>";
+        if (openDetails[j.raw_id]) html += detailRow(j.raw_id, cols.length);
+        return html;
+    }
+
+    function detailRow(id, span) {
+        return '<tr class="detail" data-detail="' + esc(id) + '"><td colspan="' + span +
+            '"><div class="job-detail"><span class="muted">loading…</span></div></td></tr>';
+    }
+
+    // Tasks of one array that share a section collapse into one row.
+    function sectionRows(section, rows, cols) {
+        var groups = [], byArray = {};
+        rows.forEach(function (j) {
+            if (j.array_job_id) {
+                var g = byArray[j.array_job_id];
+                if (!g) { g = byArray[j.array_job_id] = { array: j.array_job_id, jobs: [] }; groups.push(g); }
+                g.jobs.push(j);
+            } else {
+                groups.push({ jobs: [j] });
+            }
+        });
+        return groups.map(function (g) {
+            if (!g.array || g.jobs.length < 2) return g.jobs.map(function (j) { return jobRow(j, cols); }).join("");
+            var key = section + ":" + g.array;
+            var expanded = !!expandedArrays[key];
+            var first = g.jobs[0];
+            var tally = {};
+            g.jobs.forEach(function (j) { tally[j.state] = (tally[j.state] || 0) + nTasks(j); });
+            var badges = Object.keys(tally).map(function (s) {
+                return '<span class="badge st-' + esc(s) + '">' + tally[s] + " " + esc(s.toLowerCase()) + "</span>";
+            }).join("");
+            var nodes = {};
+            g.jobs.forEach(function (j) { if (j.nodes) nodes[j.nodes] = 1; });
+            var where = Object.keys(nodes);
+            var head = '<tr class="array' + (expanded ? " expanded" : "") + '" data-array="' + esc(key) + '">' +
+                '<td><span class="caret">&#9654;</span> <span class="jid">' + esc(g.array) + "_*</span></td>" +
+                '<td class="name">' + esc(first.name) + "</td>" +
+                '<td colspan="' + (cols.length - 2) + '"><span class="tally">' + badges + "</span>" +
+                '<span class="muted">' + sumTasks(g.jobs) + " array tasks · </span>" + resources(first) +
+                (where.length ? ' <span class="muted">each · on ' + esc(where.slice(0, 4).join(", ")) +
+                    (where.length > 4 ? " +" + (where.length - 4) : "") + "</span>" : "") + "</td></tr>";
+            return head + (expanded ? g.jobs.map(function (j) { return jobRow(j, cols, "child"); }).join("") : "");
+        }).join("");
+    }
+
+    // ----------------------------------------------------------- job detail
+
+    async function fillDetail(id, force) {
+        var row = document.querySelector('tr.detail[data-detail="' + CSS.escape(id) + '"]');
+        if (!row) return;
+        var box = row.querySelector(".job-detail");
+        var cached = detailCache[id];
+        if (cached) showDetail(id, cached.data);
+        if (cached && !force && Date.now() - cached.at < 30000) return;
+        try {
+            var data = await getJSON("api/jobs/" + encodeURIComponent(id));
+            detailCache[id] = { at: Date.now(), data: data };
+            showDetail(id, data);
+        } catch (e) {
+            if (box.isConnected && !cached) box.innerHTML = '<span class="error-text">' + esc(e.message) + "</span>";
+        }
+    }
+
+    function showDetail(id, d) {
+        var box = document.querySelector('tr.detail[data-detail="' + CSS.escape(id) + '"] .job-detail');
+        if (!box) return;
+        box.innerHTML = renderDetail(id, d);
+        // Logs are read only once asked for (Show output), not on every detail.
+        if (d.logs && logState[id] && logState[id].open) {
+            renderLogBody(id);
+            var st = logState[id], data = st.data[st.stream];
+            // Fresh enough? A running job's log grows, an ended job's does not.
+            var maxAge = d.section === "ended" ? 300000 : 10000;
+            if (!data || Date.now() - (st.at[st.stream] || 0) > maxAge) loadLog(id);
+        }
+    }
+
+    function renderDetail(id, d) {
+        var html = '<dl class="kv">' + d.fields.map(function (f) {
+            var mono = /^(Array task|Job ID|Nodes|Planned nodes|Requested|Allocated|Work dir|Command|Submit line|Submitted|Started|Expected start|Ended|Time limit|Elapsed|Exit code)$/.test(f[0]);
+            var v = f[0] === "State" ? '<span class="badge st-' + esc(d.state) + '">' + esc(f[1]) + "</span>" : esc(f[1]);
+            return "<dt>" + esc(f[0]) + "</dt><dd" + (mono ? ' class="mono"' : "") + ">" + v + "</dd>";
+        }).join("") + "</dl>";
+
+        var e = d.efficiency;
+        if (e) {
+            html += '<div class="eff">' +
+                (e.live ? "" : effStat("CPU efficiency", e.cpu_pct, (e.cpu_time || "–") + " of CPU time used")) +
+                effStat("Memory efficiency", e.mem_pct, (e.live ? "peak so far " : "peak ") + (e.mem_peak || "–") +
+                    " of " + (e.mem_req || "–") + " requested") +
+                "</div>";
+        }
+        if (d.gpus && d.section !== "pending") html += gpuHtml(id, d);
+        if (d.logs) html += logBoxHtml(id, d);
+        if (d.priority && d.priority.length) {
+            html += '<div class="sub-h">Priority</div><table class="mini"><thead><tr><th>Partition</th><th class="num">Priority</th><th class="num">Fairshare</th><th class="num">Age</th><th class="num">QOS</th><th class="num">Nice</th></tr></thead><tbody>' +
+                d.priority.map(function (p) {
+                    return "<tr><td>" + esc(p.partition) + '</td><td class="num">' + num(p.priority) + '</td><td class="num">' +
+                        num(p.fairshare) + '</td><td class="num">' + num(p.age) + '</td><td class="num">' + num(p.qos) +
+                        '</td><td class="num">' + num(p.nice) + "</td></tr>";
+                }).join("") + "</tbody></table>";
+        }
+        if (d.steps.length) {
+            var gpuCols = d.steps.some(function (s) { return s.gpu_util || s.gpu_mem; });
+            html += '<div class="sub-h">Steps</div><div class="table-wrap"><table class="mini"><thead><tr><th>Step</th><th>Name</th><th>State</th><th>Elapsed</th><th>CPU time</th><th>Peak RSS</th>' +
+                (gpuCols ? "<th>Peak GPU util</th><th>Peak GPU mem</th>" : "") + "<th>Exit</th></tr></thead><tbody>" +
+                d.steps.map(function (s) {
+                    return '<tr><td class="mono">' + esc(s.id) + "</td><td>" + esc(s.name) + '</td><td><span class="badge st-' + esc(s.state) + '">' +
+                        esc(s.state) + '</span></td><td class="mono">' + esc(s.elapsed || "–") + '</td><td class="mono">' + esc(s.cpu_time || "–") +
+                        '</td><td class="mono">' + esc(s.max_rss || "–") + "</td>" +
+                        (gpuCols ? '<td class="mono">' + (s.gpu_util != null ? esc(s.gpu_util) + "%" : "–") + '</td><td class="mono">' + esc(s.gpu_mem || "–") + "</td>" : "") +
+                        '<td class="mono">' + esc(s.exit_code || "–") + "</td></tr>";
+                }).join("") + "</tbody></table></div>";
+        }
+        if (!d.live && d.section === "ended") {
+            html += '<p class="note">From the accounting database: Slurm no longer holds this job, so its command line is not known.</p>';
+        }
+        return html;
+    }
+
+    function effStat(label, pct, sub) {
+        var bar = pct == null ? "–" :
+            '<div class="progress" data-text="' + pct + '%"><progress class="long" max="100" value="' + Math.min(pct, 100) + '"></progress></div>';
+        return '<div class="stat"><div class="k">' + esc(label) + '</div><div class="v">' + bar +
+            '</div><div class="s">' + esc(sub) + "</div></div>";
+    }
+
+    // ------------------------------------------------------------------ GPU
+
+    var gpuSnaps = {};  // raw job id -> { loading, data, error }
+
+    function gpuHtml(id, d) {
+        var g = d.gpu, html = '<div class="sub-h">GPU</div>';
+        if (g) {
+            var multi = g.gpus > 1 ? " (all " + g.gpus + " GPUs together)" : "";
+            html += '<div class="eff">' +
+                effStat("GPU utilization, peak", g.util_peak, "highest of Slurm's 30-second samples" + multi) +
+                '<div class="stat"><div class="k">GPU memory, peak</div><div class="v">' + esc(g.mem_peak || "–") +
+                '</div><div class="s">' + (g.live ? "so far" : "over the whole job") + multi + "</div></div></div>";
+        } else {
+            html += '<p class="note" style="margin-top:0">Slurm has no GPU samples for this job' +
+                (d.section === "running" ? " yet (it samples every 30 seconds)." : ".") + "</p>";
+        }
+        if (d.section === "running") {
+            html += '<div class="gpu-now"><button type="button" class="gpu-check">Check GPUs now</button> ' +
+                '<span class="muted" style="font-size:12px">runs <code>nvidia-smi</code> as a short step inside the job (listed under Steps as gpu-check)</span>' +
+                '<div class="gpu-snap">' + gpuSnapHtml(id) + "</div></div>";
+        }
+        return html;
+    }
+
+    function gpuSnapHtml(id) {
+        var snap = gpuSnaps[id];
+        if (!snap) return "";
+        if (snap.loading && !snap.data) return '<p class="note">running nvidia-smi…</p>';
+        if (snap.error) return '<p class="note error-text">' + esc(snap.error) + "</p>";
+        var s = snap.data;
+        function val(v, unit) { return v == null ? "–" : Math.round(v) + unit; }
+        return '<div class="table-wrap"><table class="mini"><thead><tr><th>GPU</th><th>Model</th><th>Utilization</th><th>Memory</th><th class="num">Temp</th><th class="num">Power</th></tr></thead><tbody>' +
+            s.gpus.map(function (g) {
+                var util = g["utilization.gpu"];
+                return '<tr><td class="mono">' + val(g.index, "") + "</td><td>" + esc(g.name) + "</td><td>" +
+                    (util == null ? "–" : '<div class="progress" data-text="' + Math.round(util) + '%"><progress max="100" value="' + util + '"></progress></div>') +
+                    '</td><td class="mono">' + val(g["memory.used"], "") + " / " + val(g["memory.total"], " MiB") +
+                    '</td><td class="num">' + val(g["temperature.gpu"], "°C") + '</td><td class="num">' + val(g["power.draw"], " W") + "</td></tr>";
+            }).join("") + '</tbody></table></div><p class="note">on ' + esc(s.node) + ", " +
+            new Date(s.at * 1000).toLocaleTimeString() + (snap.loading ? " · updating…" : "") + "</p>";
+    }
+
+    async function checkGpu(id) {
+        var snap = gpuSnaps[id] = gpuSnaps[id] || {};
+        if (snap.loading) return;
+        snap.loading = true;
+        snap.error = null;
+        updateGpuSnap(id);
+        try {
+            var r = await fetch("api/jobs/" + encodeURIComponent(id) + "/gpu", { method: "POST" });
+            var data = await r.json();
+            if (!r.ok) throw new Error(data.error || "HTTP " + r.status);
+            snap.data = data;
+        } catch (e) {
+            snap.error = "GPU check failed: " + e.message;
+        }
+        snap.loading = false;
+        updateGpuSnap(id);
+    }
+
+    function updateGpuSnap(id) {
+        var el = document.querySelector('tr.detail[data-detail="' + CSS.escape(id) + '"] .gpu-snap');
+        if (el) el.innerHTML = gpuSnapHtml(id);
+    }
+
+    // ----------------------------------------------------------------- logs
+
+    // Logs larger than LOG_WARN ask before opening; only the last LOG_BYTES are read
+    // at first, and "Show more" goes up to LOG_MAX.
+    var LOG_BYTES = 256 * 1024, LOG_MAX = 8 * 1024 * 1024, LOG_WARN = 1024 * 1024;
+    var logState = {};  // raw job id -> { stream, bytes, follow, data, at, atBottom, scrollTop }
+
+    function logBoxHtml(id, d) {
+        var st = logState[id];
+        if (!st) {
+            st = logState[id] = { open: false, stream: "stdout", bytes: LOG_BYTES,
+                follow: d.section === "running", data: {}, at: {}, atBottom: true, scrollTop: 0 };
+        }
+        st.section = d.section;
+        st.same = d.logs.same;
+        st.paths = d.logs;
+        if (st.same) st.stream = "stdout";
+        if (!st.open) {
+            var out = d.logs.stdout, err = d.logs.stderr;
+            var big = Math.max(out.size || 0, err.size || 0);
+            var sizes = st.same ? sizeText(out) : "stdout " + sizeText(out) + ", stderr " + sizeText(err);
+            var html = '<div class="sub-h">Output</div><div class="log-bar">' +
+                '<button type="button" class="log-open"' + (big > LOG_WARN ? ' data-big="1"' : "") + ">Show " +
+                (st.same ? "output" : "stdout / stderr") + "</button>" +
+                (out.path ? '<span class="log-meta"><span class="mono">' + esc(out.path) + "</span> · " + esc(sizes) + "</span>" :
+                    '<span class="log-meta">' + esc(out.note || "path unknown") + "</span>") + "</div>";
+            if (st.confirming) {
+                html += '<div class="notice log-warn">This output is <b>' + fmtBytes(big) + "</b>. At first only its last " +
+                    fmtBytes(LOG_BYTES) + " is loaded; &ldquo;Show more&rdquo; loads up to " + fmtBytes(LOG_MAX) + ". " +
+                    '<button type="button" class="log-open-anyway">Open anyway</button> ' +
+                    '<button type="button" class="log-cancel">Cancel</button></div>';
+            }
+            return html;
+        }
+        var streams = st.same ? [["stdout", "stdout + stderr"]] : [["stdout", "stdout"], ["stderr", "stderr"]];
+        return '<div class="sub-h">Output</div><div class="log-box">' +
+            '<div class="log-bar"><div class="seg small" role="group" aria-label="Output stream">' +
+            streams.map(function (s) {
+                return '<button type="button" data-log-stream="' + s[0] + '" aria-pressed="' + (st.stream === s[0]) + '">' + s[1] + "</button>";
+            }).join("") + "</div>" +
+            (d.section === "running" ? '<label class="log-follow-label"><input type="checkbox" class="log-follow"' +
+                (st.follow ? " checked" : "") + "> follow</label>" : "") +
+            '<button type="button" class="log-reload">Reload</button>' +
+            '<button type="button" class="log-close">Hide</button>' +
+            '<span class="log-meta"></span></div>' +
+            '<div class="log-note"></div><pre class="log"></pre>' +
+            '<button type="button" class="log-more" hidden>Show more</button></div>';
+    }
+
+    function sizeText(info) {
+        if (info.size != null) return fmtBytes(info.size);
+        return info.path ? "no file yet" : "unknown";
+    }
+
+    function fmtBytes(n) {
+        if (n == null) return "–";
+        if (n < 1024) return n + " B";
+        if (n < 1048576) return (n / 1024).toFixed(1) + " KB";
+        if (n < 1073741824) return (n / 1048576).toFixed(1) + " MB";
+        return (n / 1073741824).toFixed(2) + " GB";
+    }
+
+    function renderLogBody(id) {
+        var box = document.querySelector('tr.detail[data-detail="' + CSS.escape(id) + '"] .log-box');
+        var st = logState[id];
+        if (!box || !st) return;
+        box.querySelectorAll("[data-log-stream]").forEach(function (b) {
+            b.setAttribute("aria-pressed", String(b.dataset.logStream === st.stream));
+        });
+        var info = st.paths[st.stream] || {};
+        var data = st.data[st.stream];
+        var meta = box.querySelector(".log-meta"), note = box.querySelector(".log-note");
+        var pre = box.querySelector("pre.log"), more = box.querySelector(".log-more");
+        var path = (data && data.path) || info.path;
+        meta.innerHTML = path ? '<span class="mono">' + esc(path) + "</span>" +
+            (data && data.size != null ? " · " + fmtBytes(data.size) + " · written " +
+                esc(fmtDur(Date.now() / 1000 + jobsClockOffset - data.mtime)) + " ago" : "") : "";
+        var source = (data && data.source) || info.source;
+        var noteText = (data && data.note) || info.note;
+        note.className = "log-note" + (source === "guessed" ? " guessed" : "");
+        note.textContent = source && source !== "slurm" ? noteText || "" : "";
+        more.hidden = !(data && data.truncated && st.bytes < LOG_MAX);
+        more.textContent = "Show more (the last " + fmtBytes(Math.min(st.bytes * 4, LOG_MAX)) + ")";
+        if (!data) {
+            pre.textContent = st.loading ? "loading…" : "";
+            return;
+        }
+        if (data.error) {
+            pre.textContent = data.error;
+        } else if (data.missing) {
+            pre.textContent = st.section === "ended" ? "(file not found: it was deleted or moved, or the path above is wrong)"
+                : "(not written yet)";
+        } else {
+            pre.textContent = (data.truncated ? "… showing the last " + fmtBytes(st.bytes) + " of " + fmtBytes(data.size) + "\n" : "") +
+                (data.text || "(empty)");
+        }
+        pre.classList.toggle("dim", !!(data.error || data.missing));
+        if (st.atBottom) pre.scrollTop = pre.scrollHeight;
+        else pre.scrollTop = st.scrollTop;
+    }
+
+    async function loadLog(id) {
+        var st = logState[id];
+        if (!st || st.loading) return;
+        st.loading = true;
+        var stream = st.stream;
+        if (!st.data[stream]) renderLogBody(id);
+        try {
+            st.data[stream] = await getJSON("api/jobs/" + encodeURIComponent(id) + "/log?stream=" + stream + "&bytes=" + st.bytes);
+        } catch (e) {
+            st.data[stream] = { error: "Could not read the log: " + e.message };
+        }
+        st.at[stream] = Date.now();
+        st.loading = false;
+        renderLogBody(id);
+        if (st.stream !== stream) loadLog(id);  // switched streams meanwhile
+    }
+
+    // Following a running job's log: reload the open ones every 5 seconds.
+    setInterval(function () {
+        if (currentView !== "jobs" || document.visibilityState !== "visible") return;
+        Object.keys(openDetails).forEach(function (id) {
+            var st = logState[id];
+            if (st && st.open && st.follow && st.section === "running") loadLog(id);
+        });
+    }, 5000);
+
+    // ------------------------------------------------------------- events
+
+    document.getElementById("jobsBody").addEventListener("click", function (e) {
+        var detail = e.target.closest("tr.detail");
+        if (detail) {
+            var did = detail.dataset.detail, st = logState[did], b;
+            var toggle = e.target.closest(".log-open, .log-open-anyway, .log-close, .log-cancel");
+            if (toggle && st && detailCache[did]) {
+                if (toggle.classList.contains("log-open") && toggle.dataset.big) {
+                    st.confirming = true;  // large file: ask first
+                } else {
+                    st.open = toggle.matches(".log-open, .log-open-anyway");
+                    st.confirming = false;
+                    st.atBottom = true;
+                }
+                showDetail(did, detailCache[did].data);
+            } else if ((b = e.target.closest("[data-log-stream]")) && st) {
+                st.stream = b.dataset.logStream;
+                st.atBottom = true;
+                renderLogBody(did);
+                loadLog(did);
+            } else if (e.target.closest(".log-reload") && st) {
+                loadLog(did);
+            } else if (e.target.closest(".log-more") && st) {
+                st.bytes = Math.min(st.bytes * 4, LOG_MAX);
+                st.atBottom = false;
+                st.scrollTop = 0;
+                loadLog(did);
+            } else if (e.target.closest(".gpu-check")) {
+                checkGpu(did);
+            }
+            return;  // otherwise: selecting text in a detail
+        }
+        var arrayRow = e.target.closest("tr.array");
+        if (arrayRow) {
+            var key = arrayRow.dataset.array;
+            if (expandedArrays[key]) delete expandedArrays[key]; else expandedArrays[key] = true;
+            renderJobs();
+            return;
+        }
+        var row = e.target.closest("tr.job");
+        if (!row) return;
+        var id = row.dataset.id;
+        if (openDetails[id]) {
+            delete openDetails[id];
+            row.classList.remove("open");
+            var next = row.nextElementSibling;
+            if (next && next.classList.contains("detail")) next.remove();
+        } else {
+            openDetails[id] = true;
+            row.classList.add("open");
+            row.insertAdjacentHTML("afterend", detailRow(id, row.children.length));
+            fillDetail(id, false);
+        }
+    });
+
+    document.getElementById("jobsBody").addEventListener("change", function (e) {
+        if (!e.target.classList.contains("log-follow")) return;
+        var st = logState[e.target.closest("tr.detail").dataset.detail];
+        if (st) st.follow = e.target.checked;
+    });
+
+    // Remember where each log was scrolled to, so refreshes keep the place.
+    document.getElementById("jobsBody").addEventListener("scroll", function (e) {
+        if (!e.target.matches || !e.target.matches("pre.log")) return;
+        var st = logState[e.target.closest("tr.detail").dataset.detail];
+        if (!st) return;
+        var pre = e.target;
+        st.atBottom = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 24;
+        st.scrollTop = pre.scrollTop;
+    }, true);
+
+    document.getElementById("jobChips").addEventListener("click", function (e) {
+        var b = e.target.closest(".chip");
+        if (!b) return;
+        jobState = b.dataset.state;
+        renderJobs();
+    });
+
+    document.getElementById("daysSeg").addEventListener("click", function (e) {
+        var b = e.target.closest("button[data-days]");
+        if (!b || Number(b.dataset.days) === jobDays) return;
+        jobDays = Number(b.dataset.days);
+        store("jobDays", String(jobDays));
+        renderJobs();  // marks the button at once; rows follow when loaded
+        refreshView();
+    });
+
+    document.getElementById("jobFilter").addEventListener("input", renderJobs);
+
+    // Jobs change by the minute: keep the Jobs tab current while it is open.
+    setInterval(function () {
+        if (currentView === "jobs" && document.visibilityState === "visible" && !inFlight) refreshView();
+    }, 60000);
+
+    // --------------------------------------------------- SBATCH template
 
     function showSlurmTemplate(gpuType) {
         var modal = document.getElementById("slurmModal");
@@ -610,10 +1835,10 @@
     });
 
     document.addEventListener("visibilitychange", function () {
-        if (document.visibilityState === "visible") updateAll();
+        if (document.visibilityState === "visible") refreshView();
     });
 
-    updateAll();
+    showView(viewFromHash());
 </script>
 
 </body>

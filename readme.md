@@ -4,13 +4,39 @@ A website-based resource monitor for [SLURM](https://slurm.schedmd.com/documenta
 This project extends the original implementation developed for the [Visual Geometry Group](https://www.robots.ox.ac.uk/~vgg/), Oxford, with enhancements and customizations to better serve the specific needs of our research group at the University of Virginia.
 
 ## Features
-- Parses the results from the `sinfo` command every 1 seconds to update CPU/GPU resource usage.
-- Hosts statistics on an internally accessible webpage, providing a convenient overview of system status.
+The page has two tabs, chosen from the menu bar at the top (`#cluster`, `#jobs`):
+
+- **Cluster**: GPU, CPU and memory use per node and GPU type, with each type's
+  estimated start time for a job of a chosen shape (`sbatch --test-only`, nothing is
+  submitted); your fairshare factor, where it ranks among users, and how it enters job
+  priority; disk quota, allocations and the GPU leaderboard.
+- **Jobs**: your own jobs. By default everything pending or running plus what ended in
+  the last 24 hours (1, 3, 7 or 30 days), grouped as running / pending / ended, with
+  state filters and search. Array tasks fold into one row. Pending jobs show their
+  reason, priority, how many jobs are ahead, and the expected start. Click a job for:
+  - its command, resources, steps, and CPU / memory efficiency (memory live while it runs);
+  - GPU use: peak utilization and GPU memory from Slurm's 30-second samples, and for a
+    running job a "Check GPUs now" button (`nvidia-smi` run as a short step inside the job);
+  - its stdout / stderr on request ("Show output": the last 256 KB, more on demand),
+    followed live while it runs.
+
+  The tab reloads every minute while it is open.
+
+The page shows the jobs and fairshare of the user who runs `app.py`, **including the
+contents of their job logs**, to whoever has the access token (see Usage). Logs are read
+only when you click "Show output" in a job's details.
+
+Where a job's output went: Slurm knows the stdout/stderr paths only while it holds the
+job (until a few minutes after it ends). Paths of your queued and running jobs are
+therefore recorded in `~/.cache/rivanna_resource/log_paths.json` whenever the job list
+is loaded (web page or `rres jobs --since`); for other jobs they are worked out from the
+submit line and the batch script as it is now, which the page flags.
 
 ## Screenshot
 ![Slurm Web Example](slurm_web_example.png)
 
 ## News
+- [11/26/2026]: Top menu with two tabs. Cluster adds start estimates per GPU type and your fairshare / priority; Jobs lists your pending, running and recently ended jobs with details, stdout/stderr and GPU usage. `rres jobs --since`, `rres share` and `rres log` give the same from the command line.
 - [06/24/2026]: Add slurm template; Fix the bug that planned/reserved GPUs were not showing as being in use; The allocations now are obtained based on user personal information; Add dynamic GPU partitions.
 - [08/12/2025]: Add Multi-Instance GPU partition
 - [04/29/2025]: Add disk quota, H200 partition, and manual update button.
@@ -24,11 +50,15 @@ pip install -r requirements.txt
 ```
 
 ## Usage
-To launch the web monitor:
+To launch the web monitor (the page is titled "Slurm Monitor"):
 ```
-python app.py --host localhost --port 8080
+python app.py --host 127.0.0.1 --port 8080
 ```
-Access the website at `localhost:8080`. Adjust the host and port as needed for your setup.
+It prints a URL with a random access token, e.g. `http://127.0.0.1:8080/?token=...`;
+open it once and the browser keeps a cookie (per port). Without the token every
+request is refused. A new token is made at every start; `--no-token` turns the check
+off. The console shows nothing else (no line per request), so the URL stays in view.
+Adjust the host and port as needed for your setup.
 
 Modify the [index.html](index.html) to customize the header, footer, and formatting to suit your group's preferences.
 
@@ -61,6 +91,9 @@ rres eta --gpus 2 --time 6:00:00   # estimated start of such a job on every GPU 
 rres template a100_80gb --gpus 2 --time 12:00:00 -o job.sh   # SBATCH script, then: sbatch job.sh
 rres eta --script job.sh     # estimated start of an existing script
 rres jobs                    # your jobs, with pending reasons and start estimates
+rres jobs --since 1d         # ... plus jobs that ended in the last day (sacct), exit codes
+rres share                   # your fairshare, its rank, priority weights, pending jobs' priority
+rres log 7005668 -n 50       # the end of a job's stdout (--stderr, --path), also after it ended
 rres accounts                # SU balance of your allocations
 rres quota                   # storage quotas
 ```

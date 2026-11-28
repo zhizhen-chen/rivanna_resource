@@ -1,12 +1,18 @@
 import os
+import re
+import sys
 import html
 import shutil
+import socket
+import logging
+import secrets
 from datetime import datetime
 import argparse
 import copy
 from collections import defaultdict
 from subprocess import DEVNULL, check_output
-from flask import Flask, Response, render_template_string
+import flask.cli
+from flask import Flask, Response, jsonify, redirect, render_template_string, request
 from slurm_gpustat import (
     resource_by_type,
     parse_all_gpus,
@@ -19,12 +25,13 @@ from slurm_gpustat import (
     avail_stats_for_node,
     parse_node_names,
     get_gpu_partitions,
+    lru_cache_time,
     my_identity,
     default_account,
 )
 import resource_query as rq
+import job_query as jq
 from resource_query import gpu_nodes_with_status, slurm_template
-# import gradio as gr  # Not used in this file
 
 # Tags shown next to a node that does not simply accept jobs from everyone.
 STATUS_LABELS = {
@@ -397,9 +404,11 @@ def parse_usage_to_table(show_bar=True):
             f'<a href="#" onclick="showSlurmTemplate(\'{gpu_type}\'); return false;"'
             f' title="Click to generate SBATCH template">{gpu_type}</a>'
         )
+        # The page fills .eta-slot with the start estimate from /api/eta.
         type_blocks.append(
-            f'<div class="gpu-type"><div class="gpu-type-head">{gpu_label}{type_bar}'
-            f'<span class="c-label">gpus available</span></div>'
+            f'<div class="gpu-type" data-gpu-type="{html.escape(gpu_type)}">'
+            f'<div class="gpu-type-head">{gpu_label}{type_bar}'
+            f'<span class="c-label">gpus available</span><span class="eta-slot"></span></div>'
             f'<table><tbody>{"".join(node_rows)}</tbody></table></div>'
         )
         total_gpu_count += type_total
@@ -554,6 +563,44 @@ def parse_allocations_to_table():
             "<p>Balances are not available on this cluster.</p>")
 
 
+INDEX_HTML = os.path.join(os.path.dirname(os.path.realpath(__file__)), "index.html")
+_TIME_ARG = re.compile(r"^(\d+-)?\d{1,3}(:\d{1,2}){0,2}$")
+_ACCOUNT_ARG = re.compile(r"^[\w.\-]+$")
+
+
+@lru_cache_time(30)
+def _cached_eta(gpus, time, cpus, mem_gb, account):
+    return rq.eta_by_type(gpus=gpus, time=time, cpus=cpus, mem_gb=mem_gb, account=account)
+
+
+def eta_json(args) -> dict:
+    """Start estimates per GPU type for the job shape in the query string."""
+    def int_arg(name, lo, hi):
+        value = args.get(name, "").strip()
+        if not value:
+            return None
+        if not value.isdigit() or not lo <= int(value) <= hi:
+            raise ValueError(f"{name} must be a whole number from {lo} to {hi}")
+        return int(value)
+
+    gpus = int_arg("gpus", 1, 64) or 1
+    cpus = int_arg("cpus", 1, 1024)
+    mem_gb = int_arg("mem", 1, 16384)
+    time = args.get("time", "").strip() or None
+    if time and not _TIME_ARG.match(time):
+        raise ValueError("time must look like D-HH:MM:SS, HH:MM:SS or minutes")
+    account = args.get("account", "").strip() or None
+    if account and not _ACCOUNT_ARG.match(account):
+        raise ValueError("invalid account name")
+    return {"shape": {"gpus": gpus, "cpus": cpus, "mem": mem_gb, "time": time or rq.DEFAULT_TIME,
+                      "account": account},
+            "results": _cached_eta(gpus, time, cpus, mem_gb, account)}
+
+
+def _json_error(e, status=500):
+    return jsonify({"error": str(e)}), status
+
+
 def main():
     parser = argparse.ArgumentParser(description="launch web app")
     parser.add_argument(
@@ -562,13 +609,39 @@ def main():
     parser.add_argument(
         "--port", default=2070, type=int, help="the port for the website"
     )
+    parser.add_argument(
+        "--no-token", action="store_true",
+        help="do not require the random access token printed at start (anyone who can "
+             "reach the port then sees your jobs and their logs)"
+    )
     args = parser.parse_args()
 
     app = Flask(__name__)
+    token = None if args.no_token else secrets.token_urlsafe(18)
+    # Per port: cookies are not port-specific, and several monitors may share a host.
+    cookie = f"slurm_monitor_token_{args.port}"
+
+    @app.before_request
+    def require_token():
+        """Open the printed URL once (it carries ?token=); a cookie does the rest."""
+        if token is None:
+            return None
+        given = request.args.get("token")
+        if given is not None and secrets.compare_digest(given, token):
+            # Drop the token from the address bar; a relative target keeps any
+            # path prefix a proxy (e.g. code-server's /proxy/<port>/) adds.
+            resp = redirect("./" + request.path.rsplit("/", 1)[-1], code=303)
+            resp.set_cookie(cookie, token, httponly=True, samesite="Strict")
+            return resp
+        if not secrets.compare_digest(request.cookies.get(cookie, ""), token):
+            return Response("forbidden: open the URL that app.py printed when it started "
+                            "(it carries the access token)\n", status=403, mimetype="text/plain")
+        return None
 
     @app.route("/")
     def index():
-        return render_template_string(open("index.html").read(), hostname=args.host)
+        with open(INDEX_HTML) as f:
+            return render_template_string(f.read(), hostname=args.host)
 
     @app.route("/time_feed")
     def time_feed():
@@ -622,6 +695,71 @@ def main():
         data = get_slurm_template_json(gpu_type)
         return Response(json.dumps(data), mimetype="application/json")
 
+    # ----------------------------------------------------------- JSON API
+    # Used by the Cluster tab (eta, fairshare) and the Jobs tab.  Errors come
+    # back as {"error": message} so the page can show them in place.
+
+    @app.route("/api/eta")
+    def api_eta():
+        try:
+            return jsonify(eta_json(request.args))
+        except (ValueError, rq.AmbiguousAccount) as e:
+            return _json_error(e, 400)
+        except Exception as e:
+            return _json_error(e)
+
+    @app.route("/api/fairshare")
+    def api_fairshare():
+        try:
+            return jsonify(jq.fairshare())
+        except Exception as e:
+            return _json_error(e)
+
+    @app.route("/api/jobs")
+    def api_jobs():
+        try:
+            days = float(request.args.get("days", "1"))
+            if not 0 < days <= 365:
+                raise ValueError("days must be between 0 and 365")
+        except ValueError as e:
+            return _json_error(e, 400)
+        try:
+            return jsonify(jq.job_history(days=days))
+        except Exception as e:
+            return _json_error(e)
+
+    def job_api(func, *args):
+        try:
+            return jsonify(func(*args))
+        except ValueError as e:
+            return _json_error(e, 400)
+        except jq.NotYourJob as e:
+            return _json_error(e, 403)
+        except jq.QueryError as e:
+            return _json_error(e, 404)
+        except Exception as e:
+            return _json_error(e)
+
+    @app.route("/api/jobs/<job_id>")
+    def api_job(job_id):
+        return job_api(jq.job_detail, job_id)
+
+    # The end of a job's stdout/stderr.  Only the server user's own jobs, and
+    # only the files Slurm wrote for them: the path is never taken from the request.
+    @app.route("/api/jobs/<job_id>/log")
+    def api_job_log(job_id):
+        try:
+            size = int(request.args.get("bytes", 256 * 1024))
+        except ValueError:
+            return _json_error("bytes must be a number", 400)
+        size = min(max(size, 4096), 8 * 1024 * 1024)
+        return job_api(jq.job_log, job_id, request.args.get("stream", "stdout"), size)
+
+    # POST: it starts a (tiny) step inside the job, so no prefetcher may trigger it.
+    @app.route("/api/jobs/<job_id>/gpu", methods=["POST"])
+    def api_job_gpu(job_id):
+        return job_api(jq.gpu_snapshot, job_id)
+
     # @app.route('/cpu_resource')
     # def cpu_resource():
     #     def generate():
@@ -629,7 +767,28 @@ def main():
     #         yield out
     #     return Response(generate(), mimetype='text')
 
+    _announce(args.host, args.port, token)
+    # Keep the console quiet (no banner, no line per request), so that the URL
+    # with the token stays in view.  Errors are still printed.
+    logging.getLogger("werkzeug").setLevel(logging.ERROR)
+    flask.cli.show_server_banner = lambda *a, **k: None
     app.run(host=args.host, port=args.port)
+
+
+def _announce(host, port, token):
+    node = socket.gethostname()
+    query = f"?token={token}" if token else ""
+    # 0.0.0.0 listens on every interface: reachable by the node's name and locally.
+    hosts = [node, "127.0.0.1"] if host in ("0.0.0.0", "::") else [host]
+    urls = [f"http://{h}:{port}/{query}" for h in hosts]
+    lines = ["Slurm Monitor is running on " + node, ""] + ["    " + u for u in urls] + [""]
+    if token:
+        lines.append("Open the URL above once; the browser then keeps a cookie. A new token "
+                     "is made at every start (--no-token turns it off).")
+    lines.append(f"From your laptop: ssh -L {port}:127.0.0.1:{port} {node}, then open the "
+                 f"127.0.0.1 URL (VS Code: forward port {port} in the Ports panel).")
+    lines.append("Ctrl-C stops it.")
+    print("\n".join(lines), file=sys.stderr, flush=True)
 
 
 if __name__ == "__main__":

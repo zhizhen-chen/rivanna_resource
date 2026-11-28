@@ -10,6 +10,9 @@ output.  Typical workflow:
     rres gpus                          # free GPUs and queue length per GPU type
     rres eta --gpus 2 --time 6:00:00   # which GPU type would start such a job first
     rres template a100_80gb --gpus 2 -o job.sh && sbatch job.sh
+    rres jobs --since 1d               # your jobs: pending, running, ended in the last day
+    rres share                         # your fairshare and what it does to priority
+    rres log 7005668 -n 50             # the end of a job's stdout (--stderr for stderr)
 
 Nothing here submits or cancels jobs: `eta` uses `sbatch --test-only`.
 """
@@ -20,12 +23,12 @@ import json
 import shutil
 import argparse
 import subprocess
-from datetime import datetime
 
 # Run from anywhere: the modules live next to this file.
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
 import resource_query as rq  # noqa: E402
+import job_query as jq  # noqa: E402
 
 
 def _table(rows, columns):
@@ -44,15 +47,6 @@ def _emit(args, data, printer):
         print()
     else:
         printer(data)
-
-
-def _wait_minutes(start: str):
-    try:
-        # strptime rather than fromisoformat: rres also runs on python 3.6.
-        begin = datetime.strptime(start, "%Y-%m-%dT%H:%M:%S")
-        return max(int((begin - datetime.now()).total_seconds() // 60), 0)
-    except (TypeError, ValueError):
-        return None
 
 
 def _fmt_wait(minutes):
@@ -145,32 +139,16 @@ def cmd_template(args):
 
 
 def cmd_eta(args):
-    results = []
     if args.script:
         with open(args.script) as f:
             est = rq.estimate_start(f.read())
-        results.append({"gpu_type": None, "script": args.script, **est})
+        results = [dict({"gpu_type": None, "script": args.script}, **est)]
+        results[0]["wait_minutes"] = rq.wait_minutes(est.get("start"))
     else:
-        alloc_data, _, free = rq.gpu_nodes_with_status()
-        types = [args.gpu_type] if args.gpu_type else sorted(
-            {s[0]["type"] for s in alloc_data.values() if s})
-        for gtype in types:
-            mem = max((rq.gpu_memory_gb(gtype, s[0]["features"]) or 0
-                       for s in alloc_data.values() if s and s[0]["type"] == gtype),
-                      default=0)
-            if args.min_mem and mem < args.min_mem:
-                continue
-            try:
-                script = rq.slurm_template(gtype, alloc_data, free, **_template_kwargs(args))
-            except ValueError as e:
-                results.append({"gpu_type": gtype, "error": str(e)})
-                continue
-            if "<your_account>" in script:
-                sys.exit("rres: you have several accounts; pass --account")
-            results.append({"gpu_type": gtype, **rq.estimate_start(script)})
-    for r in results:
-        r["wait_minutes"] = _wait_minutes(r.get("start"))
-    results.sort(key=lambda r: (r["wait_minutes"] is None, r["wait_minutes"] or 0))
+        try:
+            results = rq.eta_by_type(args.gpu_type, args.min_mem, **_template_kwargs(args))
+        except rq.AmbiguousAccount:
+            sys.exit("rres: you have several accounts; pass --account")
 
     def show(rows):
         ok = [r for r in rows if "error" not in r]
@@ -191,22 +169,150 @@ def cmd_eta(args):
 
 
 def cmd_jobs(args):
-    jobs = rq.user_jobs(args.user)
-    if args.state:
-        jobs = [j for j in jobs if j["state"] == args.state.upper()]
+    if args.since is None:
+        jobs = rq.user_jobs(args.user)
+        if args.state:
+            jobs = [j for j in jobs if j["state"] == args.state.upper()]
 
-    def show(rows):
-        _table(rows, [
-            ("JOBID", "jobid"),
+        def show(rows):
+            _table(rows, [
+                ("JOBID", "jobid"),
+                ("NAME", lambda r: r["name"][:30]),
+                ("PARTITION", "partition"),
+                ("ST", "state"),
+                ("GPUS", lambda r: f"{r['gpus']}" + (f" {r['gpu_type']}" if r["gpu_type"] else "")),
+                ("USED/LIMIT", lambda r: f"{r['time_used']}/{r['time_limit']}"),
+                ("START", lambda r: r["start_time"] or "-"),
+                ("NODES/REASON", lambda r: r["nodes"] if r["state"] == "R" else (r["reason"] or "-")),
+            ])
+        _emit(args, jobs, show)
+        return
+
+    try:
+        days = _days(args.since)
+    except ValueError:
+        sys.exit(f"rres: --since takes a number of days or hours, e.g. 1d, 12h, not {args.since!r}")
+    history = jq.job_history(args.user, days)
+    jobs = history["jobs"]
+    if args.state:
+        want = args.state.upper()
+        short = {"R": "RUNNING", "PD": "PENDING", "CD": "COMPLETED", "F": "FAILED",
+                 "CA": "CANCELLED", "TO": "TIMEOUT", "OOM": "OUT_OF_MEMORY"}
+        jobs = [j for j in jobs if j["state"] == short.get(want, want)]
+    history["jobs"] = jobs
+
+    def when(r):
+        if r["section"] == "pending":
+            return f"eta {r['est_start']}" if r["est_start"] else "-"
+        if r["section"] == "running":
+            return f"since {r['start']}" if r["start"] else "-"
+        return f"ended {r['end']}" if r["end"] else "-"
+
+    def where(r):
+        if r["section"] == "pending":
+            ahead = f", {r['ahead']} ahead" if r["ahead"] is not None else ""
+            return f"{r['reason'] or '-'}{ahead}"
+        return r["nodes"] or "-"
+
+    def show(h):
+        if h["warning"]:
+            print(f"note: {h['warning']}\n")
+        _table(h["jobs"], [
+            ("JOBID", "id"),
+            # An array task's own job id, which srun --jobid / sstat / scancel need.
+            ("OWN_ID", lambda r: r["raw_id"] if r["array_job_id"] and r["raw_id"] != r["array_job_id"] else "-"),
             ("NAME", lambda r: r["name"][:30]),
+            ("STATE", "state"),
+            ("EXIT", lambda r: r["exit_code"] or "-"),
             ("PARTITION", "partition"),
-            ("ST", "state"),
-            ("GPUS", lambda r: f"{r['gpus']}" + (f" {r['gpu_type']}" if r["gpu_type"] else "")),
-            ("USED/LIMIT", lambda r: f"{r['time_used']}/{r['time_limit']}"),
-            ("START", lambda r: r["start_time"] or "-"),
-            ("NODES/REASON", lambda r: r["nodes"] if r["state"] == "R" else (r["reason"] or "-")),
+            ("GPUS", lambda r: f"{r['gpus']}" + (f" {r['gpu_type']}" if r["gpus"] and r["gpu_type"] else "")),
+            ("ELAPSED/LIMIT", lambda r: f"{jq.fmt_duration(r['elapsed_s']) or '-'}/{r['time_limit'] or '-'}"),
+            ("WHEN", when),
+            ("NODES/REASON", where),
         ])
-    _emit(args, jobs, show)
+        counts = ", ".join(f"{n} {st.lower()}" for st, n in jq.state_counts(h["jobs"]))
+        print(f"\n{counts or 'no jobs'} (pending and running jobs, plus those that ended "
+              f"in the last {args.since})")
+    _emit(args, history, show)
+
+
+def cmd_log(args):
+    stream = "stderr" if args.stderr else "stdout"
+    try:
+        out = jq.job_log(args.job_id, stream, args.bytes)
+    except ValueError as e:
+        sys.exit(f"rres: {e}")
+    if args.json:
+        _emit(args, out, None)
+        return
+    if args.path:
+        if not out["path"]:
+            sys.exit(f"rres: {out['error'] or 'log path unknown'}")
+        print(out["path"])
+        return
+    # Where the text comes from goes to stderr, so stdout is the log alone.
+    if out["path"]:
+        size = f", {out['size']} bytes" if out["size"] is not None else ""
+        print(f"== {out['path']}{size}", file=sys.stderr)
+    if out["source"] not in (None, "slurm") and out["note"]:
+        print(f"== path {out['note']}", file=sys.stderr)
+    if out["error"]:
+        sys.exit(f"rres: {out['error']}")
+    if out["missing"]:
+        sys.exit("rres: the file does not exist (not written yet, or deleted)")
+    if out["truncated"]:
+        print(f"== last {args.bytes} bytes only (--bytes for more)", file=sys.stderr)
+    text = out["text"]
+    if args.lines:
+        text = "\n".join(text.rstrip("\n").split("\n")[-args.lines:]) + "\n"
+    sys.stdout.write(text)
+
+
+def _days(text: str) -> float:
+    """"1d" / "12h" / "2" (days) -> days."""
+    text = text.strip().lower()
+    if text.endswith("h"):
+        return float(text[:-1]) / 24
+    return float(text.rstrip("d"))
+
+
+def cmd_share(args):
+    data = jq.fairshare(args.user)
+
+    def show(d):
+        cfg = d["config"]
+        if not d["accounts"]:
+            print("no fairshare data for this user (sshare lists no association)")
+        _table(d["accounts"], [
+            ("ACCOUNT", "account"),
+            ("FAIRSHARE", lambda r: f"{r['fairshare']:.4f}" if r["fairshare"] is not None else "-"),
+            ("RANK_ACTIVE", lambda r: f"{r['rank']['active_above'] + 1}/{r['rank']['active_users']}"
+             if r["rank"] else "-"),
+            ("USERS_ABOVE", lambda r: f"{r['rank']['above']}/{r['rank']['users']}" if r["rank"] else "-"),
+            ("EFFECTV_USAGE", lambda r: _dash(r["effective_usage"])),
+            ("RAW_USAGE", lambda r: f"{r['raw_usage']:.0f}" if r["raw_usage"] is not None else "-"),
+            ("NORM_SHARES", lambda r: _dash(r["norm_shares"])),
+        ])
+        if not cfg["multifactor"]:
+            print(f"\nPriorityType is {cfg['type']}: fairshare does not affect job order.")
+            return
+        terms = " + ".join(f"{w:,} x {k}" for k, w in
+                           sorted(cfg["weights"].items(), key=lambda kv: -kv[1]))
+        print(f"\npriority = {terms or '0'}" +
+              (f" + TRES ({', '.join(f'{k}={v}' for k, v in cfg['tres_weights'].items())})"
+               if cfg["tres_weights"] else "") + "   (each factor 0..1)")
+        print(f"algorithm: {cfg['algorithm']}; usage half-life {cfg['decay_half_life'] or '-'}; "
+              f"age factor full after {cfg['max_age'] or '-'} pending")
+        print("RANK_ACTIVE: your rank by fairshare among users with recorded usage "
+              "(1 = highest priority).")
+        if d["pending"]:
+            print("\nyour pending jobs:")
+            _table(d["pending"], [("JOBID", "job"), ("PARTITION", "partition"),
+                                  ("PRIORITY", "priority"), ("AGE", "age"),
+                                  ("FAIRSHARE", "fairshare"), ("QOS", "qos"),
+                                  ("PARTITION_F", "partition_factor"), ("JOBSIZE", "job_size"),
+                                  ("NICE", "nice")])
+    _emit(args, data, show)
 
 
 def _dash(value):
@@ -293,8 +399,22 @@ def build_parser():
 
     p = sub.add_parser("jobs", parents=[common], help="your jobs (or another user's), with pending reasons and start estimates")
     p.add_argument("-u", "--user", help="user name (default: you)")
-    p.add_argument("--state", help="only jobs in this state, e.g. R or PD")
+    p.add_argument("--state", help="only jobs in this state, e.g. R, PD, FAILED")
+    p.add_argument("--since", metavar="AGE", help="also list jobs that ended within AGE (e.g. 1d, 12h; uses sacct), "
+                   "with exit codes and queue positions")
     p.set_defaults(func=cmd_jobs)
+
+    p = sub.add_parser("log", parents=[common], help="the end of one of your jobs' stdout (or --stderr), also after it ended")
+    p.add_argument("job_id", help="job id, e.g. 7005668 or 7005762_3")
+    p.add_argument("--stderr", action="store_true", help="show stderr instead of stdout")
+    p.add_argument("-n", "--lines", type=int, help="only the last N lines")
+    p.add_argument("--bytes", type=int, default=256 * 1024, help="read at most this many bytes from the end (default 256K)")
+    p.add_argument("--path", action="store_true", help="print only the file's path")
+    p.set_defaults(func=cmd_log)
+
+    p = sub.add_parser("share", parents=[common], help="your fairshare, its rank, the priority weights, and your pending jobs' priority")
+    p.add_argument("-u", "--user", help="user name (default: you)")
+    p.set_defaults(func=cmd_share)
 
     p = sub.add_parser("accounts", parents=[common], help="your Slurm accounts (with SU balances where `allocations` exists)")
     p.set_defaults(func=cmd_accounts)
@@ -313,6 +433,10 @@ def main(argv=None):
         args.func(args)
     except subprocess.CalledProcessError as e:
         sys.exit(f"rres: `{e.cmd}` failed with exit status {e.returncode}")
+    except jq.QueryError as e:
+        sys.exit(f"rres: {e}")
+    except BrokenPipeError:  # rres log ... | head
+        os._exit(0)
 
 
 if __name__ == "__main__":

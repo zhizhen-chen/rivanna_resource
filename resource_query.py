@@ -13,6 +13,7 @@ import getpass
 import tempfile
 import subprocess
 from collections import defaultdict
+from datetime import datetime
 
 from slurm_gpustat import (
     ACCEPTS_JOBS,
@@ -329,7 +330,9 @@ def queued_gpu_demand(records: list) -> dict:
                ("tres-per-task", 100), ("numnodes", 10), ("numtasks", 10),
                ("feature", 200), ("reason", 100)]
     demand = defaultdict(lambda: {"jobs": 0, "gpus": 0})
-    for job in squeue_rows(columns, "-t PD"):
+    # -r: one row per pending array task; squeue otherwise folds them into a
+    # single "123_[0-49]" row, which would count a whole array as one job.
+    for job in squeue_rows(columns, "-t PD -r"):
         if job["reason"] not in QUEUE_REASONS:
             continue
         gpus, gtype = _requested_gpus(job)
@@ -539,6 +542,60 @@ def estimate_start(script: str) -> dict:
         return {"error": out.replace("sbatch: error: ", "") or f"sbatch exited with {proc.returncode}"}
     return {"start": match.group(1), "cpus": int(match.group(2)),
             "nodes": match.group(3), "partition": match.group(4)}
+
+
+class AmbiguousAccount(ValueError):
+    """The user has several Slurm accounts and no usable default: pass one."""
+
+
+def wait_minutes(start: str):
+    """Minutes from now until a local Slurm timestamp, 0 if past, None if unparsable."""
+    try:
+        # strptime rather than fromisoformat: rres also runs on python 3.6.
+        begin = datetime.strptime(start, "%Y-%m-%dT%H:%M:%S")
+        return max(int((begin - datetime.now()).total_seconds() // 60), 0)
+    except (TypeError, ValueError):
+        return None
+
+
+def eta_by_type(gpu_type: str = None, min_mem: int = None, **shape) -> list:
+    """Estimate when a job of the given shape would start on each GPU type.
+
+    For every type (or just `gpu_type`) the default template for that type,
+    adjusted by `shape` (the keyword arguments of slurm_template: gpus, cpus,
+    mem_gb, time, account, ...), is passed to `sbatch --test-only`.  Nothing is
+    submitted.  Types with less than `min_mem` GB per GPU are skipped.
+
+    Returns:
+        one dict per type, soonest first: {"gpu_type", "gpu_mem_gb", "start",
+        "wait_minutes", "nodes", "partition", "cpus"}, or {"gpu_type", "error"}.
+
+    Raises:
+        AmbiguousAccount: if an account is needed but cannot be chosen.
+    """
+    alloc_data, _, free = gpu_nodes_with_status()
+    types = [gpu_type] if gpu_type else sorted(
+        {s[0]["type"] for s in alloc_data.values() if s})
+    results = []
+    for gtype in types:
+        mem = max((gpu_memory_gb(gtype, s[0]["features"]) or 0
+                   for s in alloc_data.values() if s and s[0]["type"] == gtype),
+                  default=0) or None
+        if min_mem and (mem or 0) < min_mem:
+            continue
+        try:
+            script = slurm_template(gtype, alloc_data, free, **shape)
+        except ValueError as e:
+            results.append({"gpu_type": gtype, "gpu_mem_gb": mem, "error": str(e)})
+            continue
+        if "<your_account>" in script:
+            raise AmbiguousAccount("you have several Slurm accounts and no default one; "
+                                   "pass an account")
+        results.append(dict({"gpu_type": gtype, "gpu_mem_gb": mem}, **estimate_start(script)))
+    for r in results:
+        r["wait_minutes"] = wait_minutes(r.get("start"))
+    results.sort(key=lambda r: (r["wait_minutes"] is None, r["wait_minutes"] or 0))
+    return results
 
 
 def user_jobs(user: str = None) -> list:
