@@ -12,7 +12,7 @@ import copy
 from collections import defaultdict
 from subprocess import DEVNULL, check_output
 import flask.cli
-from flask import Flask, Response, jsonify, redirect, render_template_string, request
+from flask import Flask, Response, g, jsonify, render_template_string, request
 from slurm_gpustat import (
     resource_by_type,
     parse_all_gpus,
@@ -628,15 +628,23 @@ def main():
             return None
         given = request.args.get("token")
         if given is not None and secrets.compare_digest(given, token):
-            # Drop the token from the address bar; a relative target keeps any
-            # path prefix a proxy (e.g. code-server's /proxy/<port>/) adds.
-            resp = redirect("./" + request.path.rsplit("/", 1)[-1], code=303)
-            resp.set_cookie(cookie, token, httponly=True, samesite="Strict")
-            return resp
+            # Serve the page directly and set the cookie on it (after_request);
+            # the page itself drops ?token= from the address bar.  No redirect:
+            # proxies in front (code-server's /proxy/<port>/, OOD's
+            # /rnode/<node>/<port>/) rewrite Location headers and a relative one
+            # ("./") ended up at the code-server root instead of this app.
+            g.set_token_cookie = True
+            return None
         if not secrets.compare_digest(request.cookies.get(cookie, ""), token):
             return Response("forbidden: open the URL that app.py printed when it started "
                             "(it carries the access token)\n", status=403, mimetype="text/plain")
         return None
+
+    @app.after_request
+    def give_token_cookie(resp):
+        if g.get("set_token_cookie"):
+            resp.set_cookie(cookie, token, httponly=True, samesite="Strict")
+        return resp
 
     @app.route("/")
     def index():

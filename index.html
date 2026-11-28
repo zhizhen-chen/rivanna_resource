@@ -897,6 +897,15 @@
 </div>
 
 <script>
+    // The server set the access cookie on this response; drop ?token= from the
+    // address bar (kept relative to the current path, so proxy prefixes survive).
+    if (/[?&]token=/.test(location.search)) {
+        var params = new URLSearchParams(location.search);
+        params.delete("token");
+        var query = params.toString();
+        history.replaceState(null, "", location.pathname + (query ? "?" + query : "") + location.hash);
+    }
+
     // ------------------------------------------------------------- helpers
 
     function esc(value) {
